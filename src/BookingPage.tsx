@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Sparkles } from 'lucide-react'
 import { api, ApiError, changeDay, dateLabel, durationLabel, localToday } from './api'
-import type { Booking, Slot, Treatment } from './api'
+import type { Booking, Slot, PublicTreatment } from './api'
 import TreatmentPicker from './TreatmentPicker'
 import './booking.css'
 
-type Catalog = { treatments: Treatment[]; slots: Slot[] }
+type Catalog = { treatments: PublicTreatment[]; slots: Slot[] }
 type Confirmation = Pick<Booking, 'date' | 'time' | 'treatmentName' | 'duration' | 'name'>
 
 const DAYS_SHOWN = 5

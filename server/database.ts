@@ -1,11 +1,14 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { migrateClients } from './clients.ts'
 import { catalogNames } from './treatments.ts'
 
 export const hourMinutes = 60
 export const maximumTreatments = 24
 export const dayMinutes = hourMinutes * 24
+export const maximumPriceCents = 99_999_999_999
+export const maximumPaymentCents = maximumPriceCents * maximumTreatments
 
 const argentinaTime = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'America/Argentina/Buenos_Aires',
@@ -18,7 +21,7 @@ const argentinaTime = new Intl.DateTimeFormat('sv-SE', {
 })
 
 export function salonNow() {
-  const [date, time] = argentinaTime.format().split(' ')
+  const [date, time] = argentinaTime.format(new Date()).split(' ')
   return { date, time }
 }
 
@@ -163,6 +166,38 @@ function migrateHourly(db: DatabaseSync) {
   }
 }
 
+// V3. Existing appointments have no reliable historical price.
+const cashSchema = `
+  ALTER TABLE treatments ADD COLUMN price_cents INTEGER
+    CHECK (price_cents BETWEEN 0 AND ${maximumPriceCents});
+  ALTER TABLE bookings ADD COLUMN booked_price_cents INTEGER
+    CHECK (booked_price_cents BETWEEN 0 AND ${maximumPaymentCents});
+  ALTER TABLE products ADD COLUMN active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1));
+
+  CREATE TABLE cash_entries (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('income', 'expense')),
+    amount_cents INTEGER NOT NULL CHECK (amount_cents BETWEEN 0 AND ${maximumPaymentCents}),
+    description TEXT NOT NULL,
+    date TEXT NOT NULL,
+    time TEXT NOT NULL,
+    booking_id INTEGER REFERENCES bookings(id),
+    request_id TEXT UNIQUE,
+    reverses_id INTEGER UNIQUE REFERENCES cash_entries(id),
+    CHECK ((kind = 'income') = (booking_id IS NOT NULL)),
+    CHECK (amount_cents > 0 OR kind = 'income'),
+    CHECK ((request_id IS NULL) = (reverses_id IS NOT NULL))
+  ) STRICT;
+  CREATE INDEX cash_by_day ON cash_entries(date, id);
+  CREATE INDEX cash_by_booking ON cash_entries(booking_id) WHERE booking_id IS NOT NULL;
+
+  CREATE VIEW active_booking_payments AS
+    SELECT charge.id, charge.booking_id, charge.amount_cents FROM cash_entries AS charge
+    WHERE charge.kind = 'income' AND charge.reverses_id IS NULL AND NOT EXISTS (
+      SELECT 1 FROM cash_entries AS reversal WHERE reversal.reverses_id = charge.id
+    );
+`
+
 export function openDatabase(path: string, demo: boolean) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
   const db = new DatabaseSync(path, { timeout: 3000 })
@@ -170,7 +205,7 @@ export function openDatabase(path: string, demo: boolean) {
     db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
     transaction(db, () => {
       const version = db.prepare('PRAGMA user_version').get()?.user_version
-      if (version !== 0 && version !== 1 && version !== 2) {
+      if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4) {
         throw new Error('La base de datos tiene una versión incompatible.')
       }
       if (version === 0) db.exec(initialSchema)
@@ -178,6 +213,14 @@ export function openDatabase(path: string, demo: boolean) {
         migrateHourly(db)
         if (version === 0 && demo) seedDemo(db)
         db.exec('PRAGMA user_version = 2')
+      }
+      if (version < 3) {
+        db.exec(cashSchema)
+        db.exec('PRAGMA user_version = 3')
+      }
+      if (version < 4) {
+        migrateClients(db)
+        db.exec('PRAGMA user_version = 4')
       }
     })
     return db

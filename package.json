@@ -8,7 +8,7 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "node --test tests/booking.test.ts",
+    "test": "node --test \"tests/*.test.ts\"",
     "build": "npm run check && vite build",
     "start": "node --env-file-if-exists=.env server/index.ts",
     "demo": "node server/index.ts --demo",

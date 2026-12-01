@@ -15,8 +15,9 @@ $datos = Join-Path $destino 'datos'
 $secreto = Join-Path $destino 'panel.dpapi'
 if (!$Repositorio) { $Repositorio = Join-Path $PSScriptRoot '..\..' }
 $repo = (Resolve-Path -LiteralPath $Repositorio).Path
+$gitTrust = 'safe.directory=' + $repo.Replace('\', '/')
 if (!$Revision) {
-    $Revision = & git -C $repo rev-parse --verify 'HEAD^{commit}'
+    $Revision = & git -c $gitTrust -C $repo rev-parse --verify 'HEAD^{commit}'
     if ($LASTEXITCODE -ne 0 -or $Revision -notmatch '^[0-9a-fA-F]{40}$') {
         throw 'No se pudo resolver HEAD a un commit de Git.'
     }
@@ -26,6 +27,7 @@ $marca = Join-Path $version 'preparado.txt'
 $pathAnterior = $env:PATH
 $proceso = $null
 $lock = $null
+$buildLock = $null
 
 function Get-ClavePlano([Security.SecureString]$Clave) {
     $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Clave)
@@ -55,10 +57,12 @@ function Get-ClavePanel {
 
 try {
     [IO.Directory]::CreateDirectory($datos) | Out-Null
-    try {
-        $lock = [IO.File]::Open((Join-Path $destino 'iniciar.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
-    } catch [IO.IOException] {
-        throw 'Otra instancia esta iniciando o ejecutando Sublime Gracia, o el bloqueo local no esta disponible.'
+    if (!$SoloPreparar) {
+        try {
+            $lock = [IO.File]::Open((Join-Path $destino 'iniciar.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+        } catch [IO.IOException] {
+            throw 'Otra instancia esta iniciando o ejecutando Sublime Gracia, o el bloqueo local no esta disponible.'
+        }
     }
 
     $candidatos = @()
@@ -78,9 +82,10 @@ try {
     $env:PATH = (Split-Path $node) + [IO.Path]::PathSeparator + $env:PATH
 
     if (!(Test-Path -LiteralPath $marca -PathType Leaf)) {
+        $buildLock = [IO.File]::Open((Join-Path $destino "preparar-$Revision.lock"), 'OpenOrCreate', 'ReadWrite', 'None')
         $archivo = Join-Path $destino ('codigo-' + [guid]::NewGuid().ToString('N') + '.zip')
         try {
-            & git -C $repo archive --format=zip -o $archivo $Revision
+            & git -c $gitTrust -C $repo archive --format=zip -o $archivo $Revision
             if ($LASTEXITCODE -ne 0) { throw 'Git no pudo exportar el commit solicitado.' }
             [IO.Directory]::CreateDirectory($version) | Out-Null
             Expand-Archive -LiteralPath $archivo -DestinationPath $version -Force
@@ -97,6 +102,8 @@ try {
             if ($LASTEXITCODE -ne 0) { throw 'Fallo la compilacion.' }
             [IO.File]::WriteAllText($marca, $Revision)
         } finally { Pop-Location }
+        $buildLock.Dispose()
+        $buildLock = $null
     }
     if ($SoloPreparar) { Write-Host "Version preparada: $Revision"; return }
     if ($Configurar) {
@@ -145,6 +152,7 @@ try {
         try { if (!$proceso.HasExited) { $proceso.Kill(); $proceso.WaitForExit() } }
         finally { $proceso.Dispose() }
     }
+    if ($null -ne $buildLock) { $buildLock.Dispose() }
     if ($null -ne $lock) { $lock.Dispose() }
     $env:PATH = $pathAnterior
 }

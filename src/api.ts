@@ -1,4 +1,6 @@
-export type Treatment = { id: number; name: string; duration: number; active: boolean };
+export type PublicTreatment = { id: number; name: string; duration: number; active: boolean };
+export type Treatment = PublicTreatment & { priceCents: number | null };
+export type Client = { id: number; name: string; phone: string; active: boolean };
 export type Slot = {
   id: number;
   date: string;
@@ -9,6 +11,9 @@ export type Slot = {
 };
 export type Booking = {
   id: number;
+  clientId: number;
+  bookedPriceCents: number | null;
+  paidCents: number | null;
   slotId: number;
   treatmentId: number;
   date: string;
@@ -20,8 +25,41 @@ export type Booking = {
   phone: string;
   status: 'booked' | 'completed' | 'cancelled' | 'no-show';
 };
-export type Product = { id: number; name: string; quantity: number; minimum: number; unit: string };
-export type AdminData = { treatments: Treatment[]; slots: Slot[]; bookings: Booking[]; products: Product[] };
+export type Product = { id: number; name: string; quantity: number; minimum: number; unit: string; active: boolean };
+export type AdminData = { treatments: Treatment[]; slots: Slot[]; bookings: Booking[]; products: Product[]; clients: Client[] };
+
+export type CashEntry = {
+  id: number;
+  kind: 'income' | 'expense';
+  amountCents: number;
+  description: string;
+  date: string;
+  time: string;
+  bookingId: number | null;
+  reversesId: number | null;
+  reversed: boolean;
+};
+export type CashDay = {
+  date: string;
+  incomeCents: number;
+  expenseCents: number;
+  balanceCents: number;
+  entries: CashEntry[];
+};
+
+const pesos = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS' });
+export function formatMoney(cents: number): string {
+  return pesos.format(cents / 100);
+}
+
+export function parseMoney(value: string): number | null {
+  const input = value.trim();
+  const grouped = /^\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?$/.test(input);
+  const parts = /^(\d+)(?:[,.](\d{1,2}))?$/.exec(grouped ? input.replaceAll('.', '') : input);
+  if (!parts) return null;
+  const cents = Number(parts[1] + (parts[2] ?? '').padEnd(2, '0'));
+  return Number.isSafeInteger(cents) ? cents : null;
+}
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {

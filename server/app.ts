@@ -1,9 +1,12 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import express, { type ErrorRequestHandler, type Request, type RequestHandler } from 'express'
 import {
-  dayMinutes, hourMinutes, maximumTreatments, minutesToTime,
+  dayMinutes, hourMinutes, maximumTreatments, maximumPriceCents, minutesToTime,
   openDatabase, salonNow, timeInMinutes, transaction,
 } from './database.ts'
+import { dateValue, idValue, integer, jsonObject, phoneValue, RequestError, text } from './validation.ts'
+import { registerCashRoutes } from './cash.ts'
+import { attachClient, listClients, registerClientRoutes } from './clients.ts'
 import { blockedThrough, readSchedule } from './schedule.ts'
 
 export type AppOptions = {
@@ -18,68 +21,6 @@ const sessionDuration = 8 * 60 * 60 * 1000
 const loginWindow = 15 * 60 * 1000
 const stockLimit = 1_000_000
 const stockFields = 'id, name, quantity, minimum, unit'
-
-class RequestError extends Error {
-  status: number
-
-  constructor(status: number, message: string) {
-    super(message)
-    this.status = status
-  }
-}
-
-function jsonObject(body: unknown): Record<string, unknown> {
-  if (typeof body !== 'object' || !body || Array.isArray(body)) {
-    throw new RequestError(400, 'Revisá los datos enviados.')
-  }
-  return body as Record<string, unknown>
-}
-
-function text(value: unknown, label: string, maximum: number) {
-  const cleaned = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : ''
-  if (!cleaned || cleaned.length > maximum) {
-    throw new RequestError(400, `Ingresá ${label} (hasta ${maximum} caracteres).`)
-  }
-  return cleaned
-}
-
-function integer(value: unknown, min: number, max: number, message: string) {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) {
-    throw new RequestError(400, message)
-  }
-  return value
-}
-
-function idValue(value: unknown) {
-  return integer(value, 1, Number.MAX_SAFE_INTEGER, 'El registro seleccionado no es válido.')
-}
-
-function phoneValue(value: unknown) {
-  const phone = text(value, 'un teléfono con código de área', 35)
-  const invalid = new RequestError(400, 'Ingresá un teléfono válido con código de área.')
-  if (!/^\+?[0-9 ()-]+$/.test(phone)) throw invalid
-  const international = phone.startsWith('+') || phone.startsWith('00')
-  const digits = phone.replace(/\D/g, '').replace(/^00/, '')
-  if (digits.length < 8 || digits.length > 15) throw invalid
-
-  if (/^549\d{10}$/.test(digits)) return '+' + digits
-  if (/^54\d{10}$/.test(digits)) return '+' + digits
-  if (international) return '+' + digits
-
-  const national = digits.replace(/^0/, '')
-  const mobile = national.length === 12 ? national.match(/^(\d{2,4})15(\d{6,8})$/) : null
-  if (mobile) return '+549' + mobile[1] + mobile[2]
-  if (national.length === 10) return '+549' + national
-  return digits
-}
-
-function dateValue(value: unknown) {
-  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    const date = new Date(value + 'T12:00:00Z')
-    if (Number.isFinite(+date) && date.toISOString().slice(0, 10) === value) return value
-  }
-  throw new RequestError(400, 'Elegí una fecha válida.')
-}
 
 function timeValue(value: unknown) {
   if (typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) return value
@@ -136,7 +77,7 @@ export function createApp({
 
   const listTreatments = (activeOnly: boolean) => {
     return db.prepare(`
-      SELECT id, name, duration, active FROM treatments
+      SELECT id, name, duration, active ${activeOnly ? '' : ', price_cents AS priceCents'} FROM treatments
       WHERE active = 1 OR ? = 0 ORDER BY id
     `).all(Number(activeOnly)).map(treatment => ({ ...treatment, active: Boolean(treatment.active) }))
   }
@@ -166,12 +107,16 @@ export function createApp({
     const phone = phoneValue(body.phone)
 
     const booking = transaction(db, () => {
-      const findTreatment = db.prepare('SELECT name FROM treatments WHERE id = ? AND active = 1')
-      const treatmentName = treatmentIds.map(treatmentId => {
+      const findTreatment = db.prepare('SELECT name, price_cents FROM treatments WHERE id = ? AND active = 1')
+      const selected = treatmentIds.map(treatmentId => {
         const treatment = findTreatment.get(treatmentId)
         if (!treatment) throw new RequestError(409, 'Uno de los tratamientos elegidos ya no está disponible.')
-        return treatment.name
-      }).join(' · ')
+        return treatment
+      })
+      const treatmentName = selected.map(item => item.name).join(' · ')
+      const bookedPriceCents = selected.some(item => item.price_cents === null)
+        ? null
+        : selected.reduce((sum, item) => sum + Number(item.price_cents), 0)
       const published = db.prepare('SELECT date FROM slots WHERE id = ? AND active = 1').get(slotId)
       const date = published ? String(published.date) : ''
       const slot = published && readSchedule(db, { from: date, through: date }).find(hour => hour.id === slotId)
@@ -181,9 +126,10 @@ export function createApp({
       // Include the end minute. A new appointment cannot begin exactly at that time.
       const reservedMinutes = duration + 1
       const saved = db.prepare(`
-        INSERT INTO bookings (slot_id, treatment_id, treatment_name, duration, reserved_minutes, name, phone)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(slotId, treatmentIds[0], treatmentName, duration, reservedMinutes, name, phone)
+        INSERT INTO bookings (slot_id, treatment_id, treatment_name, duration, reserved_minutes, name, phone, booked_price_cents)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(slotId, treatmentIds[0], treatmentName, duration, reservedMinutes, name, phone, bookedPriceCents)
+      attachClient(db, Number(saved.lastInsertRowid), name, phone)
       return {
         id: Number(saved.lastInsertRowid),
         date: slot.date,
@@ -249,21 +195,27 @@ export function createApp({
     next()
   })
 
+  registerCashRoutes(app, db)
+  registerClientRoutes(app, db)
+
   app.get('/api/admin/data', (_req, res) => {
     const treatments = listTreatments(false)
     const slots = readSchedule(db, { includeHistory: true })
     const bookings = db.prepare(`
       SELECT bookings.id, slot_id AS slotId, treatment_id AS treatmentId, slots.date, slots.time,
         bookings.duration, treatment_name AS treatmentName, bookings.name, phone, status,
-        slots.start_minute AS start, reserved_minutes AS reservedMinutes
+        slots.start_minute AS start, reserved_minutes AS reservedMinutes, bookings.client_id AS clientId,
+        booked_price_cents AS bookedPriceCents, payment.amount_cents AS paidCents
       FROM bookings JOIN slots ON slots.id = bookings.slot_id
+      LEFT JOIN active_booking_payments AS payment ON payment.booking_id = bookings.id
       ORDER BY slots.date DESC, slots.time DESC, bookings.id DESC
     `).all().map(({ start, reservedMinutes, ...booking }) => ({
       ...booking,
       blockedThrough: blockedThrough(Number(start), reservedMinutes === null ? null : Number(reservedMinutes)),
     }))
-    const products = db.prepare(`SELECT ${stockFields} FROM products ORDER BY name COLLATE NOCASE`).all()
-    res.json({ treatments, slots, bookings, products })
+    const products = db.prepare(`SELECT ${stockFields}, active FROM products ORDER BY name COLLATE NOCASE, id`).all()
+      .map(product => ({ ...product, active: Boolean(product.active) }))
+    res.json({ treatments, slots, bookings, products, clients: listClients(db) })
   })
 
   app.post('/api/admin/slots', (req, res) => {
@@ -345,26 +297,44 @@ export function createApp({
     res.json({ ok: true })
   })
 
+  function treatmentPrice(value: unknown) {
+    return value === null ? null : integer(value, 0, maximumPriceCents, 'Ingresá un precio válido para el tratamiento.')
+  }
+
+  function checkTreatmentDuration(value: unknown) {
+    if (value !== undefined && value !== hourMinutes) throw new RequestError(400, 'Cada tratamiento dura 60 minutos.')
+  }
+
   app.post('/api/admin/treatments', (req, res) => {
     const body = jsonObject(req.body)
     const name = text(body.name, 'el nombre del tratamiento', 100)
-    if (body.duration !== undefined && body.duration !== hourMinutes) {
-      throw new RequestError(400, 'Cada tratamiento dura 60 minutos.')
-    }
-    db.prepare('INSERT INTO treatments (name, duration) VALUES (?, ?)').run(name, hourMinutes)
+    checkTreatmentDuration(body.duration)
+    const price = treatmentPrice(body.priceCents ?? null)
+    db.prepare('INSERT INTO treatments (name, duration, price_cents) VALUES (?, ?, ?)').run(name, hourMinutes, price)
     res.status(201).json({ ok: true })
   })
 
   app.patch('/api/admin/treatments/:id', (req, res) => {
     const id = idValue(Number(req.params.id))
     const body = jsonObject(req.body)
-    const name = text(body.name, 'el nombre del tratamiento', 100)
-    if (body.duration !== undefined && body.duration !== hourMinutes) {
-      throw new RequestError(400, 'Cada tratamiento dura 60 minutos.')
+    checkTreatmentDuration(body.duration)
+    if (!('name' in body || 'active' in body || 'priceCents' in body)) {
+      throw new RequestError(400, 'Elegí qué dato del tratamiento querés modificar.')
     }
-    if (typeof body.active !== 'boolean') throw new RequestError(400, 'Revisá el estado del tratamiento.')
-    const result = db.prepare('UPDATE treatments SET name = ?, duration = ?, active = ? WHERE id = ?')
-      .run(name, hourMinutes, Number(body.active), id)
+    if ('active' in body && typeof body.active !== 'boolean') throw new RequestError(400, 'Revisá el estado del tratamiento.')
+    transaction(db, () => {
+      const record = db.prepare('SELECT name, active, price_cents FROM treatments WHERE id = ?').get(id)
+      if (!record) throw new RequestError(404, 'El tratamiento no existe.')
+      const name = 'name' in body ? text(body.name, 'el nombre del tratamiento', 100) : record.name
+      const price = 'priceCents' in body ? treatmentPrice(body.priceCents) : record.price_cents
+      const active = 'active' in body ? Number(body.active) : record.active
+      db.prepare('UPDATE treatments SET name = ?, price_cents = ?, active = ? WHERE id = ?').run(name, price, active, id)
+    })
+    res.json({ ok: true })
+  })
+
+  app.delete('/api/admin/treatments/:id', (req, res) => {
+    const result = db.prepare('UPDATE treatments SET active = 0 WHERE id = ?').run(idValue(Number(req.params.id)))
     if (result.changes === 0) throw new RequestError(404, 'El tratamiento no existe.')
     res.json({ ok: true })
   })
@@ -388,30 +358,38 @@ export function createApp({
   app.patch('/api/admin/products/:id', (req, res) => {
     const id = idValue(Number(req.params.id))
     const body = jsonObject(req.body)
-    if ('delta' in body) {
-      const step = body.delta
-      if (step !== -1 && step !== 1) throw new RequestError(400, 'El ajuste tiene que ser de una unidad.')
-      const adjusted = db.prepare(`
-        UPDATE products SET quantity = quantity + ?
-        WHERE id = ? AND quantity + ? BETWEEN 0 AND ?
-      `).run(step, id, step, stockLimit)
-      if (adjusted.changes === 0) {
-        if (!db.prepare('SELECT 1 FROM products WHERE id = ?').get(id)) {
-          throw new RequestError(404, 'El producto ya no está en el stock.')
-        }
-        throw new RequestError(409, step < 0 ? 'El producto ya está agotado.' : 'El producto alcanzó el máximo.')
+    if ('active' in body) {
+      if (typeof body.active !== 'boolean' || Object.keys(body).length !== 1) {
+        throw new RequestError(400, 'Enviá sólo el nuevo estado del producto.')
       }
+      const updated = db.prepare('UPDATE products SET active = ? WHERE id = ?').run(Number(body.active), id)
+      if (updated.changes === 0) throw new RequestError(404, 'El producto no existe.')
     } else {
-      const { name, quantity, minimum, unit } = productFields(body)
-      const edited = db.prepare('UPDATE products SET name = ?, quantity = ?, minimum = ?, unit = ? WHERE id = ?')
-        .run(name, quantity, minimum, unit, id)
-      if (edited.changes === 0) throw new RequestError(404, 'El producto ya no está en el stock.')
+      transaction(db, () => {
+        const product = db.prepare('SELECT active FROM products WHERE id = ?').get(id)
+        if (!product) throw new RequestError(404, 'El producto no existe.')
+        if (!product.active) throw new RequestError(409, 'Reactivá el producto antes de modificarlo.')
+        if ('delta' in body) {
+          const step = body.delta
+          if (step !== -1 && step !== 1) throw new RequestError(400, 'El ajuste tiene que ser de una unidad.')
+          const adjusted = db.prepare(`
+            UPDATE products SET quantity = quantity + ? WHERE id = ? AND quantity + ? BETWEEN 0 AND ?
+          `).run(step, id, step, stockLimit)
+          if (adjusted.changes === 0) {
+            throw new RequestError(409, step < 0 ? 'El producto ya está agotado.' : 'El producto alcanzó el máximo.')
+          }
+        } else {
+          const { name, quantity, minimum, unit } = productFields(body)
+          db.prepare('UPDATE products SET name = ?, quantity = ?, minimum = ?, unit = ? WHERE id = ?')
+            .run(name, quantity, minimum, unit, id)
+        }
+      })
     }
     res.json({ ok: true })
   })
 
   app.delete('/api/admin/products/:id', (req, res) => {
-    const result = db.prepare('DELETE FROM products WHERE id = ?').run(idValue(Number(req.params.id)))
+    const result = db.prepare('UPDATE products SET active = 0 WHERE id = ?').run(idValue(Number(req.params.id)))
     if (result.changes === 0) throw new RequestError(404, 'El producto ya no está en el stock.')
     res.json({ ok: true })
   })

@@ -129,7 +129,7 @@
   z-index: 5;
   inset: auto 0 0;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 3px;
   min-height: calc(var(--dock-height) + env(safe-area-inset-bottom, 0px));
   padding: 5px max(5px, env(safe-area-inset-right, 0px)) calc(5px + env(safe-area-inset-bottom, 0px)) max(5px, env(safe-area-inset-left, 0px));
@@ -473,8 +473,35 @@
 
 .admin-stock-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   margin-top: .35rem;
+}
+
+.admin-catalog-filter {
+  display: inline-flex;
+  gap: .2rem;
+  margin-bottom: .85rem;
+  padding: .2rem;
+  border: 1px solid var(--line);
+  border-radius: .85rem;
+  background: var(--surface, #fff);
+}
+
+.admin-catalog-filter button {
+  min-height: var(--admin-tap);
+  padding: .45rem .8rem;
+  border: 0;
+  border-radius: .62rem;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.admin-catalog-filter button[aria-pressed="true"] {
+  background: var(--wash);
+  color: var(--wine);
 }
 
 .admin-empty,

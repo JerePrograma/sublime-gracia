@@ -1,10 +1,10 @@
 import { useId, useRef, useState } from 'react';
 import { ChevronDown, Sparkles } from 'lucide-react';
-import type { Treatment } from './api';
+import type { PublicTreatment } from './api';
 import './treatment-picker.css';
 
 type Props = {
-  treatments: Treatment[];
+  treatments: PublicTreatment[];
   selectedIds: number[];
   onChange: (ids: number[]) => void;
   maxSelections?: number;

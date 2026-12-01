@@ -1,19 +1,23 @@
 import {
   CalendarDays, ChevronLeft, ChevronRight, LockKeyhole, LogOut, Minus,
-  Package, Pencil, Plus, Search, Scissors, Trash2, Users, X,
+  Package, Pencil, Plus, RotateCcw, Scissors, Trash2, Users, Wallet, X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { api, ApiError, blockedThrough, changeDay, dateLabel, durationLabel, localToday } from './api';
-import type { AdminData, Booking, Product, Slot, Treatment } from './api';
+import { api, ApiError, blockedThrough, changeDay, dateLabel, durationLabel, formatMoney, localToday, parseMoney } from './api';
+import type { AdminData, Booking, Client, Product, Slot, Treatment } from './api';
 import TreatmentPicker from './TreatmentPicker';
+import Dialog from './AdminDialog';
+import Clients from './Clients';
+import Cash, { ChargeBooking } from './Cash';
 import './admin.css';
 
 const sections = [
   { id: 'agenda', label: 'Agenda', icon: CalendarDays },
   { id: 'clientas', label: 'Clientas', icon: Users },
   { id: 'stock', label: 'Stock', icon: Package },
-  { id: 'tratamientos', label: 'Tratamientos', icon: Scissors },
+  { id: 'tratamientos', label: 'Servicios', icon: Scissors },
+  { id: 'caja', label: 'Caja', icon: Wallet },
 ] as const;
 
 const statusLabels: Record<Booking['status'], string> = {
@@ -49,89 +53,6 @@ function Empty({ icon, title, text }: { icon: ReactNode; title: string; text: st
       <strong>{title}</strong>
       <p>{text}</p>
     </div>
-  );
-}
-
-function Dialog({ title, submitLabel, submitDisabled, close, save, remove, children }: {
-  title: string;
-  submitLabel: string;
-  submitDisabled?: boolean;
-  close: () => void;
-  save: (form: FormData) => Promise<void>;
-  remove?: { confirmation: string; action: () => Promise<void> };
-  children: ReactNode;
-}) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    const element = dialog.current;
-    if (!element) return;
-    const viewport = window.visualViewport;
-    function syncViewport() {
-      if (!element || !viewport || viewport.scale !== 1) return;
-      const offset = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
-      element.style.setProperty('--sheet-viewport', `${viewport.height}px`);
-      element.style.setProperty('--sheet-offset', `${offset}px`);
-    }
-    element.showModal();
-    syncViewport();
-    viewport?.addEventListener('resize', syncViewport);
-    viewport?.addEventListener('scroll', syncViewport);
-    return () => {
-      element.close();
-      viewport?.removeEventListener('resize', syncViewport);
-      viewport?.removeEventListener('scroll', syncViewport);
-    };
-  }, []);
-
-  async function run(action: () => Promise<void>) {
-    setError('');
-    setSaving(true);
-    try {
-      await action();
-      close();
-    } catch (failure) {
-      setError(messageFrom(failure));
-      setSaving(false);
-    }
-  }
-
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (saving || submitDisabled) return;
-    const form = new FormData(event.currentTarget);
-    void run(() => save(form));
-  }
-
-  return (
-    <dialog
-      className="admin-dialog"
-      ref={dialog}
-      aria-labelledby="admin-dialog-title"
-      onCancel={(event) => { event.preventDefault(); if (!saving) close(); }}
-    >
-      <form onSubmit={submit}>
-        <div className="admin-dialog-heading">
-          <h2 id="admin-dialog-title">{title}</h2>
-          <button type="button" className="admin-icon-button" aria-label="Cerrar" onClick={close} disabled={saving}>
-            <X size={20} />
-          </button>
-        </div>
-        <div className="admin-dialog-body">
-          {error && <p className="admin-notice admin-notice--error" role="alert">{error}</p>}
-          <fieldset disabled={saving}>{children}</fieldset>
-        </div>
-        <div className="admin-dialog-actions">
-          {remove && <button type="button" className="admin-button admin-button--quiet admin-remove" onClick={() => {
-            if (window.confirm(remove.confirmation)) void run(remove.action);
-          }} disabled={saving}><Trash2 size={15} /> Eliminar</button>}
-          <button type="button" className="admin-button admin-button--quiet admin-dialog-back" onClick={close} disabled={saving}>Volver</button>
-          <button className="admin-button admin-dialog-save" disabled={saving || submitDisabled}>{saving ? 'Guardando…' : submitLabel}</button>
-        </div>
-      </form>
-    </dialog>
   );
 }
 
@@ -223,13 +144,18 @@ function PublishHours({ date, today, now, close, change, showDate }: {
   );
 }
 
-function ManualBooking({ slot, treatments, close, change }: {
+function ManualBooking({ slot, treatments, clients, close, change }: {
   slot: Slot;
   treatments: Treatment[];
+  clients: Client[];
   close: () => void;
   change: Change;
 }) {
   const [treatmentIds, setTreatmentIds] = useState<number[]>([]);
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [clientId, setClientId] = useState('');
+  const activeClients = clients.filter((client) => client.active);
   const selection = treatmentIds.filter((id) => treatments.some((treatment) => treatment.id === id));
   const maxSelections = Math.min(treatments.length, Math.floor(slot.availableMinutes / 60));
   const duration = selection.length * 60;
@@ -263,8 +189,20 @@ function ManualBooking({ slot, treatments, close, change }: {
           {durationLabel(duration)} en total · Bloqueado hasta las {blockedThrough(slot.time, duration)} inclusive
         </p>
       )}
-      <label>Nombre y apellido<input name="name" autoComplete="name" minLength={2} maxLength={100} required /></label>
-      <label>Teléfono<input name="phone" type="tel" autoComplete="tel" maxLength={30} required /></label>
+      {activeClients.length > 0 && <label>Ficha de clienta
+        <select value={clientId} onChange={(event) => {
+          const id = event.target.value;
+          const client = activeClients.find((item) => String(item.id) === id);
+          setClientId(id);
+          setName(client?.name ?? '');
+          setPhone(client?.phone ?? '');
+        }}>
+          <option value="">Ingresar datos a mano</option>
+          {activeClients.map((client) => <option key={client.id} value={client.id}>{client.name} · {client.phone}</option>)}
+        </select>
+      </label>}
+      <label>Nombre y apellido<input name="name" autoComplete="name" minLength={2} maxLength={100} value={name} onChange={(event) => { setName(event.target.value); setClientId(''); }} required /></label>
+      <label>Teléfono<input name="phone" type="tel" autoComplete="tel" maxLength={30} value={phone} onChange={(event) => { setPhone(event.target.value); setClientId(''); }} required /></label>
     </Dialog>
   );
 }
@@ -364,6 +302,9 @@ function Agenda({ data, date, setDate, change, act, busy }: {
                     <button className="admin-button admin-button--quiet" disabled={busy} onClick={() => mark(booking, 'cancelled')}>Cancelar turno</button>
                   </div>
                 )}
+                {booking?.status === 'completed' && (
+                  <div className="admin-row-actions"><ChargeBooking booking={booking} change={change} disabled={busy} /></div>
+                )}
                 {canManage && (
                   <div className="admin-row-actions">
                     {treatments.length > 0 && bookable && (
@@ -392,6 +333,7 @@ function Agenda({ data, date, setDate, change, act, busy }: {
         <ManualBooking
           slot={slots.find((slot) => slot.id === selectedSlot.id) ?? { ...selectedSlot, availableMinutes: 0 }}
           treatments={treatments}
+          clients={data.clients}
           change={change}
           close={() => setSelectedSlot(null)}
         />
@@ -400,70 +342,28 @@ function Agenda({ data, date, setDate, change, act, busy }: {
   );
 }
 
-function searchText(value: string) {
-  return value.toLocaleLowerCase('es-AR').normalize('NFD').replace(/\p{Diacritic}/gu, '');
-}
-
-function Clients({ bookings }: { bookings: Booking[] }) {
-  const [query, setQuery] = useState('');
-  const [opened, setOpened] = useState<string | null>(null);
-  const grouped = new Map<string, Booking[]>();
-  const recent = [...bookings].sort((left, right) => `${right.date}${right.time}`.localeCompare(`${left.date}${left.time}`));
-  for (const booking of recent) {
-    const entries = grouped.get(booking.phone) ?? [];
-    entries.push(booking);
-    grouped.set(booking.phone, entries);
-  }
-  const term = searchText(query.trim());
-  const digits = query.replace(/\D/g, '');
-  const clients = [...grouped.entries()].filter(([phone, entries]) => (
-    entries.some((entry) => searchText(entry.name).includes(term)) || digits.length > 0 && phone.replace(/\D/g, '').includes(digits)
-  ));
-
+function CatalogFilter({ active, setActive, items }: {
+  active: boolean;
+  setActive: (value: boolean) => void;
+  items: { active: boolean }[];
+}) {
+  const activeCount = items.filter((item) => item.active).length;
   return (
-    <section aria-labelledby="admin-section-title">
-      <div className="admin-heading"><h1 id="admin-section-title">Clientas</h1></div>
-      <label className="admin-search">
-        <Search size={19} aria-hidden="true" />
-        <input type="search" aria-label="Buscar por nombre o teléfono" placeholder="Buscar por nombre o teléfono" value={query} onChange={(event) => setQuery(event.target.value)} />
-      </label>
-      {clients.length === 0 ? (
-        <Empty icon={<Users size={24} />} title={bookings.length ? 'No encontramos clientas' : 'Todavía no hay clientas'} text={bookings.length ? 'Probá con otro nombre o número de teléfono.' : 'Los datos se guardan cuando se agenda un turno.'} />
-      ) : (
-        <div className="admin-rows">
-          {clients.map(([phone, entries]) => (
-            <article className="admin-client" key={phone}>
-              <div className="admin-row admin-client-row">
-                <div className="admin-client-icon" aria-hidden="true">{entries[0].name.trim().slice(0, 1).toUpperCase()}</div>
-                <div className="admin-row-detail"><strong>{entries[0].name}</strong><span>{entries.length} {entries.length === 1 ? 'turno' : 'turnos'}</span><a className="admin-phone" href={`tel:${phone}`}>{phone}</a></div>
-                <button className="admin-button admin-button--outline" aria-expanded={opened === phone} onClick={() => setOpened(opened === phone ? null : phone)}>
-                  {opened === phone ? 'Cerrar historial' : 'Ver historial'}
-                </button>
-              </div>
-              {opened === phone && (
-                <ul className="admin-history">
-                  {entries.map((booking) => (
-                    <li key={booking.id}>
-                      <span>{dateLabel(booking.date, { day: 'numeric', month: 'short', year: 'numeric' })} · {booking.time}</span>
-                      <strong>{booking.treatmentName} · {durationLabel(booking.duration)}</strong>
-                      <Badge kind={booking.status}>{statusLabels[booking.status]}</Badge>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </article>
-          ))}
-        </div>
-      )}
-    </section>
+    <div className="admin-catalog-filter" role="group" aria-label="Estado">
+      <button type="button" aria-pressed={active} onClick={() => setActive(true)}>Activos ({activeCount})</button>
+      <button type="button" aria-pressed={!active} onClick={() => setActive(false)}>Eliminados ({items.length - activeCount})</button>
+    </div>
   );
 }
 
 function Stock({ products, change, act, busy }: { products: Product[]; change: Change; act: Action; busy: boolean }) {
   const [editing, setEditing] = useState<Product | 'new' | null>(null);
+  const [active, setActive] = useState(true);
   const product = editing === 'new' ? null : editing;
-  const low = products.filter((item) => item.quantity <= item.minimum).length;
-  const sorted = [...products].sort((left, right) => left.name.localeCompare(right.name, 'es-AR'));
+  const sorted = products.filter((item) => item.active === active).sort((left, right) => left.name.localeCompare(right.name, 'es-AR'));
+  const low = active ? sorted.filter((item) => item.quantity <= item.minimum).length : 0;
+
+  const removeMessage = (item: Product) => `¿Eliminar «${item.name}» del stock activo? Podés reactivarlo con la misma cantidad.`;
 
   return (
     <section aria-labelledby="admin-section-title">
@@ -471,15 +371,25 @@ function Stock({ products, change, act, busy }: { products: Product[]; change: C
         <h1 id="admin-section-title">Stock</h1>
         <button className="admin-button" onClick={() => setEditing('new')}><Plus size={18} /> Agregar producto</button>
       </div>
+      <CatalogFilter items={products} active={active} setActive={setActive} />
       {low > 0 && <p className="admin-notice admin-notice--warning">{low === 1 ? 'Hay 1 producto para reponer.' : `Hay ${low} productos para reponer.`}</p>}
       {sorted.length === 0 ? (
-        <Empty icon={<Package size={24} />} title="Todavía no hay productos" text="Agregá un producto y elegí la cantidad mínima para recibir la alerta acá." />
+        <Empty icon={<Package size={24} />} title={active ? 'No hay productos activos' : 'No hay productos eliminados'} text={active ? 'Agregá un producto para controlar su stock.' : 'Acá podés reactivar los productos que hayas eliminado.'} />
       ) : (
         <div className="admin-stock-grid">
           {sorted.map((item) => {
             const kind = item.quantity === 0 ? 'out' : item.quantity <= item.minimum ? 'low' : 'available';
             const scale = Math.max(item.minimum * 2, item.quantity, 1);
             const path = `/api/admin/products/${item.id}`;
+            if (!item.active) return (
+              <article className="admin-stock-card" key={item.id}>
+                <div className="admin-stock-heading"><h2>{item.name}</h2></div>
+                <p className="admin-stock-minimum">{item.quantity} {item.unit}</p>
+                <div className="admin-stock-actions">
+                  <button className="admin-button admin-button--outline" disabled={busy} onClick={() => act(path, { method: 'PATCH', body: { active: true } }, 'Producto reactivado.')}><RotateCcw size={16} aria-hidden="true" /> Reactivar</button>
+                </div>
+              </article>
+            );
             return (
               <article className="admin-stock-card" key={item.id}>
                 <div className="admin-stock-heading"><h2>{item.name}</h2><Badge kind={kind}>{kind === 'out' ? 'Agotado' : kind === 'low' ? 'Reponer' : 'En stock'}</Badge></div>
@@ -494,7 +404,10 @@ function Stock({ products, change, act, busy }: { products: Product[]; change: C
                 </div>
                 <div className="admin-stock-minimum">Mínimo para reponer: {item.minimum} {item.unit}</div>
                 <div className="admin-stock-actions">
-                  <button className="admin-button admin-button--quiet" onClick={() => setEditing(item)}><Pencil size={16} aria-hidden="true" /> Editar producto</button>
+                  <button className="admin-button admin-button--quiet" disabled={busy} onClick={() => setEditing(item)}><Pencil size={16} aria-hidden="true" /> Editar</button>
+                  <button className="admin-button admin-button--quiet" disabled={busy} onClick={() => {
+                    if (window.confirm(removeMessage(item))) act(path, { method: 'DELETE' }, 'Producto eliminado.');
+                  }}><Trash2 size={16} aria-hidden="true" /> Eliminar</button>
                 </div>
               </article>
             );
@@ -503,11 +416,12 @@ function Stock({ products, change, act, busy }: { products: Product[]; change: C
       )}
       {editing && (
         <Dialog title={product ? 'Editar producto' : 'Agregar producto'} submitLabel="Guardar producto" close={() => setEditing(null)} remove={product ? {
-          confirmation: `¿Eliminar ${product.name} del stock?`,
+          confirmation: removeMessage(product),
           action: () => change(`/api/admin/products/${product.id}`, { method: 'DELETE' }, 'Producto eliminado.'),
         } : undefined} save={async (form) => {
           const body = { name: valueOf(form, 'name'), unit: valueOf(form, 'unit'), quantity: Number(form.get('quantity')), minimum: Number(form.get('minimum')) };
           await change(product ? `/api/admin/products/${product.id}` : '/api/admin/products', { method: product ? 'PATCH' : 'POST', body }, 'Producto guardado.');
+          if (!product) setActive(true);
         }}>
           <label>Nombre del producto<input name="name" required maxLength={100} defaultValue={product?.name} /></label>
           <label>Cómo se mide<input name="unit" defaultValue={product?.unit ?? 'unidades'} placeholder="unidades, frascos, ml…" maxLength={25} required /></label>
@@ -523,45 +437,62 @@ function Stock({ products, change, act, busy }: { products: Product[]; change: C
 
 function Treatments({ treatments, change, act, busy }: { treatments: Treatment[]; change: Change; act: Action; busy: boolean }) {
   const [editing, setEditing] = useState<Treatment | 'new' | null>(null);
+  const [active, setActive] = useState(true);
   const treatment = editing === 'new' ? null : editing;
+  const listed = treatments.filter((item) => item.active === active);
 
   return (
     <section aria-labelledby="admin-section-title">
       <div className="admin-heading">
-        <div><h1 id="admin-section-title">Tratamientos</h1><p>Elegí cuáles pueden reservar tus clientas. Cada tratamiento dura 1 h.</p></div>
-        <button className="admin-button" onClick={() => setEditing('new')}><Plus size={18} /> Agregar tratamiento</button>
+        <div><h1 id="admin-section-title">Servicios</h1><p>Cada servicio ocupa una hora en la agenda.</p></div>
+        <button className="admin-button" onClick={() => setEditing('new')}><Plus size={18} /> Agregar servicio</button>
       </div>
-      {treatments.length === 0 ? (
-        <Empty icon={<Scissors size={23} />} title="Todavía no hay tratamientos" text="Cargá un servicio para que aparezca en la página de reservas." />
+      <CatalogFilter items={treatments} active={active} setActive={setActive} />
+      {listed.length === 0 ? (
+        <Empty icon={<Scissors size={23} />} title={active ? 'No hay servicios activos' : 'No hay servicios eliminados'} text={active ? 'Cargá un servicio para que aparezca en la página de reservas.' : 'Acá podés reactivar los servicios que hayas eliminado.'} />
       ) : (
         <div className="admin-rows">
-          {treatments.map((item) => (
+          {listed.map((item) => (
             <article className="admin-row admin-treatment-row" key={item.id}>
               <div className="admin-client-icon" aria-hidden="true"><Scissors size={19} /></div>
               <div className="admin-row-detail">
-                <div className="admin-row-title"><strong>{item.name}</strong><Badge kind={item.active ? 'available' : 'past'}>{item.active ? 'Visible' : 'Oculto'}</Badge></div>
+                <strong>{item.name}</strong>
+                <span>{item.priceCents === null ? 'Sin precio asignado' : formatMoney(item.priceCents)}</span>
               </div>
               <div className="admin-row-actions">
-                <button className="admin-button admin-button--outline" onClick={() => setEditing(item)}>Editar</button>
-                <button className="admin-button admin-button--quiet" disabled={busy} onClick={() => act(
-                  `/api/admin/treatments/${item.id}`,
-                  { method: 'PATCH', body: { name: item.name, active: !item.active } },
-                  item.active ? 'Tratamiento oculto.' : 'Tratamiento visible.',
-                )}>{item.active ? 'Ocultar' : 'Mostrar'}</button>
+                {item.active ? <>
+                  <button className="admin-button admin-button--outline" disabled={busy} onClick={() => setEditing(item)}><Pencil size={16} aria-hidden="true" /> Editar</button>
+                  <button className="admin-button admin-button--quiet" disabled={busy} onClick={() => {
+                    if (window.confirm(`¿Eliminar «${item.name}» de los servicios disponibles? Los turnos y cobros se conservan. Podés reactivarlo desde Eliminados.`)) {
+                      act(`/api/admin/treatments/${item.id}`, { method: 'DELETE' }, 'Servicio eliminado.');
+                    }
+                  }}><Trash2 size={16} aria-hidden="true" /> Eliminar</button>
+                </> : (
+                  <button className="admin-button admin-button--outline" disabled={busy} onClick={() => act(
+                    `/api/admin/treatments/${item.id}`, { method: 'PATCH', body: { active: true } }, 'Servicio reactivado.',
+                  )}><RotateCcw size={16} aria-hidden="true" /> Reactivar</button>
+                )}
               </div>
             </article>
           ))}
         </div>
       )}
       {editing && (
-        <Dialog title={treatment ? 'Editar tratamiento' : 'Agregar tratamiento'} submitLabel="Guardar tratamiento" close={() => setEditing(null)} save={async (form) => {
-          const fields = { name: valueOf(form, 'name') };
+        <Dialog title={treatment ? 'Editar servicio' : 'Agregar servicio'} submitLabel="Guardar servicio" close={() => setEditing(null)} save={async (form) => {
+          const input = valueOf(form, 'price');
+          const priceCents = parseMoney(input);
+          if (input && (priceCents === null || priceCents > 99_999_999_999)) throw new Error('Ingresá un precio válido en pesos, con hasta dos decimales.');
           await change(treatment ? `/api/admin/treatments/${treatment.id}` : '/api/admin/treatments', {
             method: treatment ? 'PATCH' : 'POST',
-            body: treatment ? { ...fields, active: treatment.active } : fields,
-          }, 'Tratamiento guardado.');
+            body: { name: valueOf(form, 'name'), priceCents },
+          }, 'Servicio guardado.');
+          if (!treatment) setActive(true);
         }}>
-          <label>Nombre del tratamiento<input name="name" required minLength={2} maxLength={100} defaultValue={treatment?.name} /></label>
+          <label>Nombre del servicio<input name="name" required minLength={2} maxLength={100} defaultValue={treatment?.name} /></label>
+          <label>Precio en pesos (ARS)
+            <input name="price" type="text" inputMode="decimal" placeholder="Ej. 12500,50" aria-describedby="service-price-help" defaultValue={treatment?.priceCents != null ? String(treatment.priceCents / 100).replace('.', ',') : ''} />
+          </label>
+          <p id="service-price-help" className="admin-form-copy">Si todavía no definiste el precio, dejalo vacío.</p>
         </Dialog>
       )}
     </section>
@@ -666,7 +597,7 @@ export default function Admin() {
     </div>
   );
 
-  const lowStock = data.products.filter((product) => product.quantity <= product.minimum).length;
+  const lowStock = data.products.filter((product) => product.active && product.quantity <= product.minimum).length;
   return (
     <div className="admin-shell admin-shell--signed-in">
       <div className="admin-topbar">
@@ -695,7 +626,8 @@ export default function Admin() {
         </div>
       )}
       {section === 'agenda' && <Agenda data={data} date={date} setDate={setDate} change={change} act={act} busy={busy} />}
-      {section === 'clientas' && <Clients bookings={data.bookings} />}
+      {section === 'clientas' && <Clients clients={data.clients} bookings={data.bookings} busy={busy} change={change} act={act} />}
+      {section === 'caja' && <Cash bookings={data.bookings} busy={busy} change={change} />}
       {section === 'stock' && <Stock products={data.products} change={change} act={act} busy={busy} />}
       {section === 'tratamientos' && <Treatments treatments={data.treatments} change={change} act={act} busy={busy} />}
     </div>

@@ -1,0 +1,44 @@
+.cash-totals {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .65rem;
+  margin: .9rem 0;
+}
+
+.cash-totals > div {
+  padding: .85rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.cash-totals dt { color: var(--muted); font-size: .88rem; }
+.cash-totals dd, .cash-amount { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.cash-totals dd { margin: .2rem 0 0; font-size: clamp(1.12rem, 4vw, 1.45rem); font-weight: 700; }
+.cash-totals > .cash-result { grid-column: 1 / -1; background: var(--wash); }
+.cash-result dt, .cash-result dd { color: var(--wine); }
+.cash-result dd { font-size: clamp(1.5rem, 6vw, 2rem); }
+.cash .cash-heading { margin: 1.6rem 0 .55rem; font-size: 1.22rem; }
+.cash .cash-list { padding: 0; list-style: none; margin: 0; }
+
+.cash-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .65rem;
+}
+
+.cash-row .admin-row-detail { align-self: center; }
+.cash-row > button { justify-self: start; }
+.cash-booking { display: grid; gap: .2rem; overflow-wrap: anywhere; }
+.cash-booking span, .cash-empty-pending { color: var(--muted); }
+.cash-amount { text-align: right; font-weight: 700; }
+.cash-in { color: #345c45; }
+.cash-out { color: #8e3041; }
+
+@media (min-width: 46rem) {
+  .cash-totals { grid-template-columns: 1.2fr 1fr 1fr; }
+  .cash-totals > .cash-result { grid-column: auto; }
+  .cash-row { grid-template-columns: minmax(0, 1fr) auto 5.6rem; }
+  .cash-row > button { justify-self: end; }
+}

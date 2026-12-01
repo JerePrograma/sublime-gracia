@@ -1,42 +1,16 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
 import test from 'node:test'
-import { createApp } from '../server/app.ts'
-import type { AdminData, Booking, Slot, Treatment } from '../src/api.ts'
+import { openPanel } from './helpers.ts'
+import type { Booking, PublicTreatment, Slot } from '../src/api.ts'
 
 test('la reserva de varios tratamientos ocupa la hora final de forma inclusiva', async context => {
-  const password = 'clave-de-prueba'
-  const server = createApp({ databasePath: ':memory:', adminPassword: password }).listen(0, '127.0.0.1')
-  context.after(() => new Promise<void>((resolve, reject) => {
-    server.close(error => error ? reject(error) : resolve())
-  }))
-  await once(server, 'listening')
-  const address = server.address()
-  assert(address && typeof address !== 'string')
-  const base = `http://127.0.0.1:${address.port}/api`
-  const login = await fetch(base + '/admin/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
-  })
-  assert.equal(login.status, 200)
-  const cookie = login.headers.get('set-cookie')?.split(';')[0]
-  assert(cookie)
-
-  const admin = (path: string, method = 'GET', body?: unknown) => fetch(base + '/admin' + path, {
-    method,
-    headers: { cookie, 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
-  const catalog = async (): Promise<{ treatments: Treatment[], slots: Slot[] }> =>
-    (await fetch(base + '/catalog')).json()
+  const { request, data } = await openPanel(context)
+  const admin = (path: string, method = 'GET', body?: unknown) => request('/admin' + path, method, body)
+  const catalog = async (): Promise<{ treatments: PublicTreatment[], slots: Slot[] }> =>
+    (await request('/catalog', 'GET', undefined, false)).json()
   const reserve = (slotId: number, treatmentIds: number[], fromPanel = false) => {
     const body = { slotId, treatmentIds, name: 'Clienta ficticia', phone: '11 0000 0088' }
-    return fromPanel ? admin('/bookings', 'POST', body) : fetch(base + '/bookings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    })
+    return fromPanel ? admin('/bookings', 'POST', body) : request('/bookings', 'POST', body, false)
   }
   const date = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10)
   const day = date(4)
@@ -61,14 +35,14 @@ test('la reserva de varios tratamientos ocupa la hora final de forma inclusiva',
   assert.equal((await reserve(nine.id, [cut.id, cut.id])).status, 400)
   const booked = await reserve(nine.id, selected)
   assert.equal(booked.status, 201)
-  const { booking }: { booking: Booking } = await booked.json()
+  const { booking }: { booking: Pick<Booking, 'id' | 'duration' | 'blockedThrough' | 'treatmentName'> } = await booked.json()
   assert.equal(booking.duration, 120)
   assert.equal(booking.blockedThrough, '11:00')
   assert(booking.treatmentName.includes(cut.name) && booking.treatmentName.includes(lifting.name))
   assert.deepEqual((await catalog()).slots.filter(slot => slot.date === day).map(slot => slot.time), ['12:00', '13:00', '14:00'])
   assert.equal((await reserve(eleven.id, [cut.id], true)).status, 409)
   assert.equal((await admin(`/slots/${ten.id}`, 'DELETE')).status, 409)
-  const panel: AdminData = await (await admin('/data')).json()
+  const panel = await data()
   assert.deepEqual(panel.slots.filter(slot => slot.date === day && slot.blocked).map(slot => slot.time), ['09:00', '10:00', '11:00'])
   assert.equal((await reserve(twelve.id, [cut.id], true)).status, 201)
   assert.equal((await admin(`/bookings/${booking.id}`, 'PATCH', { status: 'cancelled' })).status, 200)
