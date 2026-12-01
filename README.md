@@ -44,4 +44,16 @@ node --input-type=module -e "import { DatabaseSync } from 'node:sqlite'; const d
 ```
 
 Para verificar la copia, arrancá una instancia local con esa copia en `DATABASE_PATH`, en otro puerto, y comprobá que se vean la agenda y los productos. La creación y restauración se verificaron en local con datos ficticios.
-# sublime-gracia
+## Publicar desde una PC con Windows
+
+La PC aloja la aplicación y su base. Configurá un túnel dedicado en Cloudflare con una ruta de aplicación publicada que apunte a `http://127.0.0.1:4187`. Instalá el conector oficial `cloudflared.exe` en el equipo. Usá la cuenta habitual de Windows para la instalación.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\deploy\windows\Instalar.ps1
+```
+
+Si Node.js 24.18.0 con npm está fuera del PATH, agregá `-NodeHome "C:\ruta\a\node"`. El instalador exporta el commit actual, instala las dependencias del archivo de bloqueo, ejecuta las pruebas y compila la aplicación. En la primera ejecución, elegí la clave del panel y pegá en la entrada oculta el comando de conexión de Windows que muestra Cloudflare. Las dos credenciales quedan cifradas para tu usuario de Windows.
+
+La agenda queda en `%LOCALAPPDATA%\Scalaris\SublimeGracia\datos\salon.sqlite`. Para un respaldo en caliente, usá el procedimiento SQLite de la sección anterior con esa ruta. La aplicación y el túnel arrancan en segundo plano al instalar y al iniciar sesión. Para atender reservas, la PC debe permanecer encendida, con Internet y con esa sesión abierta. Podés bloquear la pantalla.
+
+Verificá por HTTPS que `/api/health` devuelva `{"ok":true}`, abrí `/panel` y publicá los horarios de atención. La agenda nueva empieza vacía. Para desactivar el inicio automático, quitá los dos accesos «Sublime Gracia» de la carpeta Inicio de tu usuario y cerrá sesión.
