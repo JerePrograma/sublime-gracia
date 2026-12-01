@@ -2,7 +2,7 @@
 [CmdletBinding(DefaultParameterSetName = 'Instalar')]
 param(
     [Parameter(ParameterSetName = 'Instalar')]
-    [string]$Repositorio = ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))),
+    [string]$Repositorio,
     [Parameter(ParameterSetName = 'Instalar')][string]$NodeHome = $env:NODE_HOME,
     [Parameter(Mandatory, ParameterSetName = 'Ejecutar')]
     [ValidateSet('Aplicacion', 'Tunel')][string]$Servicio
@@ -58,6 +58,7 @@ if ($Servicio) {
     return
 }
 
+if (!$Repositorio) { $Repositorio = Join-Path $PSScriptRoot '..\..' }
 $repo = (Resolve-Path -LiteralPath $Repositorio).Path
 $revision = & git -C $repo rev-parse --verify 'HEAD^{commit}'
 if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') { throw 'No se pudo identificar el commit de la aplicacion.' }

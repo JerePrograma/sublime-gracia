@@ -1,7 +1,7 @@
 #requires -Version 5.1
 [CmdletBinding(DefaultParameterSetName = 'Preparar')]
 param(
-    [string]$Repositorio = ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))),
+    [string]$Repositorio,
     [ValidatePattern('^[0-9a-fA-F]{40}$')]
     [string]$Revision,
     [Parameter(ParameterSetName = 'Preparar')][switch]$SoloPreparar,
@@ -13,6 +13,7 @@ $puerto = 4187
 $destino = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Scalaris\SublimeGracia'
 $datos = Join-Path $destino 'datos'
 $secreto = Join-Path $destino 'panel.dpapi'
+if (!$Repositorio) { $Repositorio = Join-Path $PSScriptRoot '..\..' }
 $repo = (Resolve-Path -LiteralPath $Repositorio).Path
 if (!$Revision) {
     $Revision = & git -C $repo rev-parse --verify 'HEAD^{commit}'
