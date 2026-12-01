@@ -36,16 +36,28 @@ function Get-ServiceDefinition([string]$Name) {
     return @{ Name = $Name; Arguments = $expected; WorkingDirectory = $link.WorkingDirectory }
 }
 
+function Get-LaunchArguments([string]$CommandLine) {
+    # Windows PowerShell 5.1 Start-Process can append a space after the last argument.
+    return ($CommandLine -replace '^\s*(?:"[^"]+"|\S+)\s+', '').Trim()
+}
+
 function Get-Controllers($Definition) {
     $found = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe' AND SessionId=$sessionId" | Where-Object {
-        $_.ExecutablePath -ieq $shellExe -and ($_.CommandLine -replace '^\s*(?:"[^"]+"|\S+)\s+', '') -ieq $Definition.Arguments
+        $_.ExecutablePath -ieq $shellExe -and (Get-LaunchArguments $_.CommandLine) -ieq $Definition.Arguments
     })
     if ($found.Count -gt 1) { throw "Hay varios supervisores para $($Definition.Name)." }
+    if (!$found.Count) {
+        $mutex = $null
+        if ([Threading.Mutex]::TryOpenExisting("Local\SublimeGracia-$ownerSid-$($Definition.Name)", [ref]$mutex)) {
+            $mutex.Dispose()
+            throw "El supervisor de $($Definition.Name) esta activo pero no se pudo identificar su proceso."
+        }
+    }
     foreach ($item in $found) {
         if ((Invoke-CimMethod -InputObject $item -MethodName GetOwnerSid).Sid -ne $ownerSid) { throw 'El supervisor pertenece a otro usuario.' }
         $process = Get-Process -Id $item.ProcessId -ErrorAction Stop
         [void]$process.Handle
-        if ([Math]::Abs(($process.StartTime - $item.CreationDate).TotalMilliseconds) -gt 10) { throw 'Cambio la identidad del supervisor.' }
+        if ([Math]::Abs(($process.StartTime.ToUniversalTime() - $item.CreationDate.ToUniversalTime()).TotalMilliseconds) -gt 10) { throw 'Cambio la identidad del supervisor.' }
         $process
     }
 }
@@ -57,13 +69,14 @@ function Stop-OwnedService($Definition) {
         $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($controller.Id) AND SessionId=$sessionId" | Where-Object { $_.Name -in 'node.exe','cloudflared.exe' })
         $handles = @()
         foreach ($child in $children) {
-            $arguments = $child.CommandLine -replace '^\s*(?:"[^"]+"|\S+)\s+', ''
+            $arguments = Get-LaunchArguments $child.CommandLine
             if ($Definition.Name -eq 'Aplicacion') { $owned = $child.ExecutablePath -ieq $node -and $arguments -ceq 'server/index.ts' }
             else { $owned = $child.Name -ieq 'cloudflared.exe' -and $arguments -ceq 'tunnel --no-autoupdate run' }
-            if (!$owned -or $child.CreationDate -lt $controller.StartTime.AddMilliseconds(-10)) { throw 'El proceso hijo no coincide con Sublime Gracia.' }
+            $childStart = $child.CreationDate.ToUniversalTime()
+            if (!$owned -or $childStart -lt $controller.StartTime.ToUniversalTime().AddMilliseconds(-10)) { throw 'El proceso hijo no coincide con Sublime Gracia.' }
             $process = Get-Process -Id $child.ProcessId -ErrorAction Stop
             [void]$process.Handle
-            if ([Math]::Abs(($process.StartTime - $child.CreationDate).TotalMilliseconds) -gt 10) { throw 'Cambio la identidad del proceso hijo.' }
+            if ([Math]::Abs(($process.StartTime.ToUniversalTime() - $childStart).TotalMilliseconds) -gt 10) { throw 'Cambio la identidad del proceso hijo.' }
             $handles += $process
         }
         foreach ($process in @($controller) + $handles) {
@@ -76,7 +89,8 @@ function Stop-OwnedService($Definition) {
 }
 
 function Start-OwnedService($Definition) {
-    if (!(Get-Controllers $Definition)) {
+    $running = Get-Controllers $Definition
+    if ($running) { $running.Dispose() } else {
         Start-Process -FilePath $shellExe -ArgumentList $Definition.Arguments -WorkingDirectory $Definition.WorkingDirectory -WindowStyle Hidden
     }
 }
@@ -85,15 +99,22 @@ function Wait-Agenda([string]$ExpectedRevision) {
     $index = Join-Path (Join-Path (Join-Path $base 'versiones') $ExpectedRevision) 'dist\index.html'
     $asset = [regex]::Match([IO.File]::ReadAllText($index), '/assets/[^"\s]+\.js').Value
     if (!$asset) { throw 'El frontend compilado carece de su archivo JavaScript.' }
+    $detail = ''
     for ($i = 0; $i -lt 25; $i++) {
         try {
             $health = Invoke-RestMethod 'http://127.0.0.1:4187/api/health' -TimeoutSec 2
             $html = (Invoke-WebRequest 'http://127.0.0.1:4187/panel' -UseBasicParsing -TimeoutSec 2).Content
-            if ($health.ok -eq $true -and $html.Contains($asset) -and (Get-Controllers $app)) { return }
-        } catch { }
+            if ($health.ok -ne $true) { $detail = 'La API no confirmo el acceso a la base.' }
+            elseif (!$html.Contains($asset)) { $detail = "El panel no sirve el archivo esperado $asset." }
+            else {
+                $running = Get-Controllers $app
+                if ($running) { $running.Dispose(); return }
+                $detail = 'La API respondio pero falta el supervisor de la aplicacion.'
+            }
+        } catch { $detail = $_.Exception.Message }
         Start-Sleep -Milliseconds 500
     }
-    throw 'La nueva agenda local no paso el control de salud y version.'
+    throw "No se pudo verificar la agenda local para $ExpectedRevision. $detail"
 }
 
 function Set-Revision([string]$Sha) {
@@ -112,6 +133,11 @@ try {
     $previous = $config.Revision
     if ($previous -ne $revision) {
         & (Join-Path $PSScriptRoot 'Iniciar-SublimeGracia.ps1') -Repositorio $repo -Revision $revision -SoloPreparar
+        # Identify both supervisors before interrupting either service.
+        foreach ($definition in $app, $tunnel) {
+            $running = Get-Controllers $definition
+            if ($running) { $running.Dispose() }
+        }
         $snapshot = Join-Path (Join-Path $base 'respaldos') ((Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N'))
         [void][IO.Directory]::CreateDirectory($snapshot)
         $switched = $false
@@ -129,20 +155,22 @@ try {
             Wait-Agenda $revision
         } catch {
             $failure = $_
-            if ($switched) {
-                Stop-OwnedService $app
-                $state = & $node $dbTool check-rollback $dbPath $snapshot
-                if ($LASTEXITCODE -ne 0) { throw "Revision manual requerida. El tunel sigue detenido. Respaldo: $snapshot" }
-                if ($state -eq 'migrada-sin-cambios') {
-                    $restore = Join-Path $snapshot 'restauracion.sqlite'
-                    [IO.File]::Copy((Join-Path $snapshot 'respaldo.sqlite'), $restore, $false)
-                    [IO.File]::Replace($restore, $dbPath, (Join-Path $snapshot 'version-detenida.sqlite'))
-                } elseif ($state -ne 'original') { throw "Estado SQLite no reconocido. Respaldo: $snapshot" }
-                Set-Revision $previous
-            }
-            Start-OwnedService $app
-            Wait-Agenda $previous
-            Start-OwnedService $tunnel
+            try {
+                if ($switched) {
+                    Stop-OwnedService $app
+                    $state = & $node $dbTool check-rollback $dbPath $snapshot
+                    if ($LASTEXITCODE -ne 0) { throw "Revision manual requerida. El tunel sigue detenido. Respaldo: $snapshot" }
+                    if ($state -eq 'migrada-sin-cambios') {
+                        $restore = Join-Path $snapshot 'restauracion.sqlite'
+                        [IO.File]::Copy((Join-Path $snapshot 'respaldo.sqlite'), $restore, $false)
+                        [IO.File]::Replace($restore, $dbPath, (Join-Path $snapshot 'version-detenida.sqlite'))
+                    } elseif ($state -ne 'original') { throw "Estado SQLite no reconocido. Respaldo: $snapshot" }
+                    Set-Revision $previous
+                }
+                Start-OwnedService $app
+                Wait-Agenda $previous
+                Start-OwnedService $tunnel
+            } catch { throw "Error original: $($failure.Exception.Message) Recuperacion: $($_.Exception.Message)" }
             throw $failure
         }
     } else {

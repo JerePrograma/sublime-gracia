@@ -68,3 +68,5 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\deploy\windows\A
 ```
 
 El actualizador prepara la versión mientras la agenda sigue disponible. Durante el cambio pausa el acceso, guarda un respaldo consistente en `%LOCALAPPDATA%\Scalaris\SublimeGracia\respaldos`, ensaya la migración sobre una copia y comprueba la agenda local antes de reabrir el túnel. Si informa que la recuperación requiere revisión manual, conservá el directorio de respaldo que indica el mensaje.
+
+La identificación de los supervisores se prueba en Windows con `powershell.exe -NoProfile -File .\tests\windows\actualizador.tests.ps1`. La prueba usa accesos directos temporales y procesos aislados. Si un supervisor activo no coincide con el acceso de Inicio, el actualizador informa cuál requiere revisión antes de interrumpir la agenda.
