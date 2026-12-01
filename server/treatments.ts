@@ -1,0 +1,16 @@
+export const catalogNames = [
+  'Corte tradicional mujer',
+  'Corte + lavado y nutrición',
+  'Corte bordado para sacar puntas abiertas',
+  'Bordado + lavado y nutrición',
+  'Lifting de pestañas',
+  'Lifting + perfilado de cejas',
+  'Lifting + perfilado + laminado',
+  'Perfilado + laminado de cejas',
+  'Pestañas clásicas',
+  'Pestañas 2D',
+  'Pestañas 3D',
+  'Pestañas 5D',
+  'Pestañas mega volumen',
+  'Perfilado de cejas',
+] as const

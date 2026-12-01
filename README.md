@@ -2,6 +2,8 @@
 
 Agenda y stock para un salón de belleza. Las clientas reservan desde el celular y la responsable ve las reservas en la misma agenda donde anota las que llegan por teléfono, WhatsApp o en persona.
 
+En el celular, el panel tiene una barra inferior con **Agenda**, **Clientas**, **Stock** y **Tratamientos**. La agenda abre en el día actual. Desde ahí podés cambiar la fecha, publicar horarios y anotar un turno. Los formularios se abren desde abajo, con la acción principal al pie.
+
 ## Probar en esta computadora
 
 Ejecutá estos comandos desde esta carpeta con Node.js 24.18.0.
